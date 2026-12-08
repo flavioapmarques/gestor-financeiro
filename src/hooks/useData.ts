@@ -3,6 +3,11 @@ import { requireUserId } from '../lib/auth'
 import { useStore } from '../lib/store'
 import { gerarParcelas, gerarRecorrencias, tagPagamentoFatura, mesVencimentoFatura, mesEfetivo, isPagamentoFatura } from '../lib/lancamentos'
 import { gerarParcelasFuturasOfx } from '../lib/parcelamentoOfx'
+import {
+  filtrarEOrdenarResultadosBusca,
+  type FiltrosBuscaInteligente,
+  type ResultadoBuscaInteligente,
+} from '../lib/buscaInteligente'
 import { primeiroDiaMes, ultimoDiaMes, subtrairMeses } from '../lib/utils'
 import {
   supabase,
@@ -420,7 +425,7 @@ export function useLancamentosParaConciliacao(destino: { tipo: 'banco' | 'cartao
       const coluna = destino!.tipo === 'banco' ? 'banco_id' : 'cartao_id'
       const { data, error } = await supabase
         .from('lancamentos')
-        .select(`*, categoria:categorias!categoria_id(id, nome, cor, icone), banco:bancos!banco_id(id, nome, instituicao, cor), cartao:cartoes!cartao_id(id, nome, bandeira)`)
+        .select(`*, categoria:categorias!categoria_id(id, nome, cor, icone), banco:bancos!banco_id(id, nome, instituicao, cor), banco_destino:bancos!banco_destino_id(id, nome, instituicao, cor), cartao:cartoes!cartao_id(id, nome, bandeira, dia_fechamento, dia_vencimento)`)
         .eq('user_id', uid)
         .eq(coluna, destino!.id)
         .order('data', { ascending: false })
@@ -1568,6 +1573,14 @@ export function useInsights() {
 }
 
 // ── BUSCA GLOBAL ───────────────────────────────────────────
+const SELECT_LANCAMENTO_COMPLETO = `
+  *,
+  categoria:categorias!categoria_id(id, nome, cor, icone),
+  banco:bancos!banco_id(id, nome, instituicao, cor),
+  banco_destino:bancos!banco_destino_id(id, nome, instituicao, cor),
+  cartao:cartoes!cartao_id(id, nome, bandeira, dia_fechamento, dia_vencimento)
+`
+
 export function useBuscaLancamentos(
   termo: string,
   filtro: 'todos' | 'receita' | 'despesa' | 'transferencia' = 'todos',
@@ -1580,7 +1593,7 @@ export function useBuscaLancamentos(
       const uid = await requireUserId()
       let query = supabase
         .from('lancamentos')
-        .select(`*, categoria:categorias(nome), cartao:cartoes(nome)`)
+        .select(SELECT_LANCAMENTO_COMPLETO)
         .eq('user_id', uid)
         .ilike('descricao', `%${termo}%`)
         .order('data', { ascending: false })
@@ -1593,6 +1606,160 @@ export function useBuscaLancamentos(
       const { data, error } = await query
       if (error) throw error
       return data as Lancamento[]
+    },
+  })
+}
+
+/**
+ * Busca inteligente somente leitura em todos os lançamentos do usuário autenticado
+ * (todas as contas, cartões e períodos), delegando filtros seletivos ao PostgreSQL
+ * e aplicando refinamento acento-insensível e ordenação por relevância.
+ */
+export function useBuscaInteligenteLancamentos(
+  filtros: FiltrosBuscaInteligente | null,
+  enabled = true,
+) {
+  const userId = useStore(s => s.userId)
+  const deveConsultarBanco = Boolean(
+    enabled &&
+      userId &&
+      filtros &&
+      filtros.temCriterio &&
+      // Quando a intenção é somente investigar duplicados sem nenhum outro filtro,
+      // ainda consultamos registros com tag OFX se necessário, ou filtramos se houver critérios adicionais
+      true,
+  )
+
+  return useQuery({
+    queryKey: ['busca-inteligente', userId, filtros],
+    enabled: deveConsultarBanco,
+    staleTime: 30_000,
+    queryFn: async (): Promise<ResultadoBuscaInteligente[]> => {
+      if (!filtros) return []
+      const uid = await requireUserId()
+
+      const montarQueryBase = () => {
+        let query = supabase
+          .from('lancamentos')
+          .select(SELECT_LANCAMENTO_COMPLETO)
+          .eq('user_id', uid)
+
+        if (filtros.valorMin !== undefined) {
+          query = query.gte('valor', Math.max(0, filtros.valorMin - 0.01))
+        }
+        if (filtros.valorMax !== undefined) {
+          query = query.lte('valor', filtros.valorMax + 0.01)
+        }
+        if (filtros.dataInicio && filtros.dataFim) {
+          query = query.or(
+            `and(data.gte.${filtros.dataInicio},data.lte.${filtros.dataFim}),and(data_vencimento_parcela.gte.${filtros.dataInicio},data_vencimento_parcela.lte.${filtros.dataFim})`,
+          )
+        }
+        if (filtros.tipo) {
+          query = query.eq('tipo', filtros.tipo)
+        }
+        if (filtros.efetivado !== undefined) {
+          query = query.eq('efetivado', filtros.efetivado)
+        }
+        if (filtros.parcelado) {
+          query = query.eq('parcelado', true)
+        }
+        if (filtros.cartaoId) {
+          query = query.eq('cartao_id', filtros.cartaoId)
+        } else if (filtros.bancoId) {
+          query = query.or(`banco_id.eq.${filtros.bancoId},banco_destino_id.eq.${filtros.bancoId}`)
+        } else if (filtros.somenteCartao) {
+          query = query.not('cartao_id', 'is', null)
+        } else if (filtros.somenteBanco) {
+          query = query.is('cartao_id', null)
+        }
+        if (filtros.categoriaId) {
+          query = query.eq('categoria_id', filtros.categoriaId)
+        }
+
+        return query
+      }
+
+      const temFiltroEstruturadoBanco = Boolean(
+        filtros.valorMin !== undefined ||
+          filtros.valorMax !== undefined ||
+          (filtros.dataInicio && filtros.dataFim) ||
+          filtros.tipo ||
+          filtros.efetivado !== undefined ||
+          filtros.parcelado ||
+          filtros.cartaoId ||
+          filtros.bancoId ||
+          filtros.categoriaId ||
+          filtros.somenteCartao ||
+          filtros.somenteBanco,
+      )
+
+      let candidatos: Lancamento[] = []
+
+      // Se a consulta é predominantemente por texto livre, tenta primeiro ilike direto no banco
+      if (!temFiltroEstruturadoBanco && filtros.termosDescricao.length > 0) {
+        const termoPrincipal = filtros.termosDescricao[0].replace(/[^a-z0-9]/gi, '')
+        if (termoPrincipal.length >= 2) {
+          const { data, error } = await montarQueryBase()
+            .or(
+              `descricao.ilike.%${termoPrincipal}%,observacao.ilike.%${termoPrincipal}%,local_compra.ilike.%${termoPrincipal}%`,
+            )
+            .order('data', { ascending: false })
+            .limit(200)
+          if (error) throw error
+          candidatos = (data ?? []) as Lancamento[]
+        }
+
+        // Fallback acento-insensível (ex.: "farmacia" encontrando "Farmácia") ou busca por nome de categoria/banco
+        if (candidatos.length === 0) {
+          const { data, error } = await montarQueryBase()
+            .order('data', { ascending: false })
+            .limit(1000)
+          if (error) throw error
+          candidatos = (data ?? []) as Lancamento[]
+        }
+      } else {
+        const limite = filtros.diaMes || filtros.apenasMes !== undefined || filtros.apenasDia !== undefined ? 1000 : 300
+        const { data, error } = await montarQueryBase()
+          .order('data', { ascending: false })
+          .limit(limite)
+        if (error) throw error
+        candidatos = (data ?? []) as Lancamento[]
+      }
+
+      return filtrarEOrdenarResultadosBusca(candidatos, filtros)
+    },
+  })
+}
+
+/**
+ * Consulta somente leitura em todas as contas e cartões do usuário para localizar outros
+ * lançamentos com o mesmo valor ao investigar uma possível duplicidade OFX.
+ */
+export function useBuscarSimilaresNoSistema(
+  valor: number | null,
+  excluirIds: string[],
+  enabled: boolean,
+) {
+  const userId = useStore(s => s.userId)
+  return useQuery({
+    queryKey: ['busca-similares-sistema', userId, valor, excluirIds.join(',')],
+    enabled: Boolean(enabled && userId && valor !== null && valor > 0),
+    staleTime: 30_000,
+    queryFn: async (): Promise<Lancamento[]> => {
+      if (valor === null) return []
+      const uid = await requireUserId()
+      const { data, error } = await supabase
+        .from('lancamentos')
+        .select(SELECT_LANCAMENTO_COMPLETO)
+        .eq('user_id', uid)
+        .gte('valor', Math.max(0, valor - 0.01))
+        .lte('valor', valor + 0.01)
+        .order('data', { ascending: false })
+        .limit(50)
+      if (error) throw error
+      const setExcluir = new Set(excluirIds)
+      return ((data ?? []) as Lancamento[]).filter(l => !setExcluir.has(l.id))
     },
   })
 }

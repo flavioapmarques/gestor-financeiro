@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Edit, FileText, CheckCircle2, Plus, ChevronLeft, ChevronRight, Pencil, Trash2, Lock } from 'lucide-react'
 import { useCartoes, useLancamentosCartao, usePagamentoFatura, useDeletarLancamento, useLimiteUtilizadoCartao } from '../hooks/useData'
 import { useStore } from '../lib/store'
@@ -86,6 +86,7 @@ function ConfirmarExclusaoModal({ lancamento, onClose }: { lancamento: Lancament
 export function DetalheCartaoPage() {
   const { id } = useParams()
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
   const { filtroMes, filtroAno, setFiltroMes, setFiltroAno } = useStore()
   const { data: cartoes = [] } = useCartoes()
   const cartao = cartoes.find(c => c.id === id)
@@ -97,6 +98,26 @@ export function DetalheCartaoPage() {
   const [excluindo, setExcluindo] = useState<Lancamento | null>(null)
   const [modalExcluirCartaoAberto, setModalExcluirCartaoAberto] = useState(false)
   const [grupoHistoricoId, setGrupoHistoricoId] = useState<string | null>(null)
+  const [destaqueId, setDestaqueId] = useState<string | null>(null)
+
+  useEffect(() => {
+    const mesParam = parseInt(searchParams.get('mes') ?? '', 10)
+    const anoParam = parseInt(searchParams.get('ano') ?? '', 10)
+    const destaqueParam = searchParams.get('destaque')
+    if (mesParam >= 1 && mesParam <= 12) setFiltroMes(mesParam)
+    if (anoParam >= 1990 && anoParam <= 2100) setFiltroAno(anoParam)
+    if (destaqueParam) setDestaqueId(destaqueParam)
+  }, [searchParams, setFiltroMes, setFiltroAno])
+
+  useEffect(() => {
+    if (!destaqueId || lancamentos.length === 0) return
+    const el = document.getElementById(`lancamento-${destaqueId}`)
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      const timer = setTimeout(() => setDestaqueId(null), 5000)
+      return () => clearTimeout(timer)
+    }
+  }, [destaqueId, lancamentos])
 
   if (!cartao) return (
     <div className="min-h-full bg-[var(--bg)] flex flex-col items-center justify-center gap-4 p-8">
@@ -239,7 +260,13 @@ export function DetalheCartaoPage() {
           ) : (
             <div className="divide-y divide-[var(--border)]">
               {lancamentos.map(l => (
-                <div key={l.id} className="flex items-center gap-3 px-4 py-3 hover:bg-[var(--bg-muted)] transition-colors group">
+                <div
+                  key={l.id}
+                  id={`lancamento-${l.id}`}
+                  className={`flex items-center gap-3 px-4 py-3 hover:bg-[var(--bg-muted)] transition-colors group ${
+                    destaqueId === l.id ? 'bg-[var(--primary-soft)] ring-2 ring-inset ring-[var(--primary)]' : ''
+                  }`}
+                >
                   <TxIcon tipo="despesa" cor={l.categoria?.cor} />
                   <div className="flex-1 min-w-0">
                     <p className="text-sm font-semibold truncate">{l.descricao}</p>

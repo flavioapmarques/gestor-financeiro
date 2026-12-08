@@ -177,4 +177,25 @@ describe('conciliação OFX', () => {
     expect(resumo.naoLancados).toBe(2)
     expect(resumo.totalImportadosOuDuplicados).toBe(2)
   })
+
+  it('não considera duplicado apenas pelo mesmo valor quando a data é distante', () => {
+    const entrada = transacao({ fitid: 'ofx-valor-igual', data: '2026-11-15', valor: 347.9, descricao: 'Loja A' })
+    const resultado = conciliarTransacaoOfx(entrada, [
+      lancamento({ id: 'l-outra-data', data: '2026-10-01', valor: 347.9, descricao: 'Loja B' }),
+    ])
+    expect(resultado.status).toBe('nao_lancado')
+    expect(resultado.candidato).toBeNull()
+  })
+
+  it('preenche critérios detalhados de identificação e lista múltiplos candidatos quando FITID coincide', () => {
+    const entrada = transacao({ fitid: 'ofx-1', data: '2026-06-10', valor: 150, descricao: 'Supermercado Central' })
+    const resultado = conciliarTransacaoOfx(entrada, [
+      lancamento({ id: 'l-fitid', tags: ['ofx:ofx-1'] }),
+      lancamento({ id: 'l-outro-igual', tags: [] }),
+    ])
+    expect(resultado.status).toBe('ja_lancado')
+    expect(resultado.candidato?.matchPorFitid).toBe(true)
+    expect(resultado.candidato?.criterios?.some(c => c.includes('FITID'))).toBe(true)
+    expect(resultado.candidatos).toHaveLength(2)
+  })
 })

@@ -10,6 +10,9 @@ import {
   EyeOff,
   Clock,
   Layers,
+  Sparkles,
+  FileSearch,
+  Search,
 } from 'lucide-react'
 import {
   useBancos,
@@ -40,6 +43,8 @@ import { Screen } from '../ui/Screen'
 import { Card, Button, Badge } from '../ui/primitives'
 import { TxIcon } from '../ui/finance'
 import { HistoricoParcelamentoModal } from '../components/cartoes/HistoricoParcelamentoModal'
+import { BuscaInteligenteModal } from '../components/busca/BuscaInteligenteModal'
+import { InvestigarDuplicidadeModal } from '../components/ofx/InvestigarDuplicidadeModal'
 
 type Etapa = 'destino' | 'preview' | 'concluido'
 
@@ -83,6 +88,22 @@ export function ImportarOfxPage() {
   // Modal para ver histórico de parcelamento existente
   const [grupoModalId, setGrupoModalId] = useState<string | null>(null)
   const [resultado, setResultado] = useState<{ inseridos: number } | null>(null)
+
+  // Busca Inteligente e Investigação de duplicidades OFX (somente consulta)
+  const [buscaInteligenteAberta, setBuscaInteligenteAberta] = useState(false)
+  const [consultaBuscaInicial, setConsultaBuscaInicial] = useState('')
+  const [itemInvestigacao, setItemInvestigacao] = useState<ResultadoConciliacao | null>(null)
+
+  function abrirBuscaInteligente(consulta = '') {
+    setItemInvestigacao(null)
+    setConsultaBuscaInicial(consulta)
+    setBuscaInteligenteAberta(true)
+  }
+
+  function abrirInvestigacao(item: ResultadoConciliacao) {
+    setBuscaInteligenteAberta(false)
+    setItemInvestigacao(item)
+  }
 
   const destino = destinoId ? { tipo: destinoTipo, id: destinoId } : null
   const { data: lancamentosConciliacao = [], isLoading: carregandoConciliacao } = useLancamentosParaConciliacao(destino)
@@ -315,7 +336,24 @@ export function ImportarOfxPage() {
   const totalSelecionado = extrato?.transacoes.filter(t => selecionadas.has(t.fitid)).reduce((a, t) => a + (t.tipo === 'despesa' ? -t.valor : t.valor), 0) ?? 0
 
   return (
-    <Screen title="Importar extrato" subtitle="Arquivo OFX do seu banco ou cartão" onBack>
+    <Screen
+      title="Importar extrato"
+      subtitle="Arquivo OFX do seu banco ou cartão"
+      onBack
+      rightAction={
+        <button
+          type="button"
+          onClick={() => abrirBuscaInteligente('')}
+          aria-label="Abrir Busca Inteligente"
+          title="Busca Inteligente de lançamentos"
+          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--primary-soft)] border border-[var(--primary)]/30 text-[var(--primary)] hover:bg-[var(--primary)] hover:text-white text-xs font-semibold transition-all shadow-sm flex-shrink-0"
+        >
+          <Sparkles size={14} />
+          <span className="hidden sm:inline">Busca Inteligente</span>
+          <span className="sm:hidden">Buscar</span>
+        </button>
+      }
+    >
       {etapa === 'destino' && (
         <div className="space-y-4">
           <Card>
@@ -412,6 +450,17 @@ export function ImportarOfxPage() {
                   {resumo.total} transações no arquivo · {selecionadas.size} selecionada{selecionadas.size !== 1 ? 's' : ''} para importar
                 </p>
               </div>
+              {resumo.totalImportadosOuDuplicados > 0 && (
+                <button
+                  type="button"
+                  onClick={() => abrirBuscaInteligente('Onde está o lançamento identificado como duplicado?')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[var(--bg-muted)] hover:bg-[var(--primary-soft)] text-[var(--text)] hover:text-[var(--primary)] border border-[var(--border)] text-[11px] font-semibold transition-colors flex-shrink-0"
+                  title="Investigar lançamentos identificados como já importados ou duplicados"
+                >
+                  <FileSearch size={13} />
+                  Investigar duplicados
+                </button>
+              )}
             </div>
 
             {/* Badges de resumo e status */}
@@ -545,6 +594,11 @@ export function ImportarOfxPage() {
                   onGerarFuturasChange={gf => setGerarFuturasPorFitid(prev => ({ ...prev, [item.transacao.fitid]: gf }))}
                   onAbrirHistoricoParcelamento={gid => setGrupoModalId(gid)}
                   onVincular={() => void vincularExistente(item)}
+                  onInvestigar={() => abrirInvestigacao(item)}
+                  onBuscarNoSistema={() => {
+                    const valorFormatado = item.transacao.valor.toFixed(2).replace('.', ',')
+                    abrirBuscaInteligente(`Existe algum lançamento de R$ ${valorFormatado}?`)
+                  }}
                 />
               ))}
             </div>
@@ -585,6 +639,21 @@ export function ImportarOfxPage() {
         onClose={() => setGrupoModalId(null)}
         grupoParcelaId={grupoModalId}
       />
+
+      <BuscaInteligenteModal
+        open={buscaInteligenteAberta}
+        onClose={() => setBuscaInteligenteAberta(false)}
+        consultaInicial={consultaBuscaInicial}
+        conciliacoesOfx={conciliacoes}
+        onInvestigarConciliacao={abrirInvestigacao}
+      />
+
+      <InvestigarDuplicidadeModal
+        open={!!itemInvestigacao}
+        conciliacao={itemInvestigacao}
+        onClose={() => setItemInvestigacao(null)}
+        onAbrirBuscaInteligente={consulta => abrirBuscaInteligente(consulta)}
+      />
     </Screen>
   )
 }
@@ -617,6 +686,8 @@ function LinhaTransacao({
   onGerarFuturasChange,
   onAbrirHistoricoParcelamento,
   onVincular,
+  onInvestigar,
+  onBuscarNoSistema,
 }: {
   conciliacao: ResultadoConciliacao
   isCartao: boolean
@@ -645,6 +716,8 @@ function LinhaTransacao({
   onGerarFuturasChange: (gf: boolean) => void
   onAbrirHistoricoParcelamento: (gid: string) => void
   onVincular: () => void
+  onInvestigar: () => void
+  onBuscarNoSistema: () => void
 }) {
   const { transacao, candidato, status, score } = conciliacao
   const bloqueada = isStatusImportadoOuDuplicado(status)
@@ -713,6 +786,17 @@ function LinhaTransacao({
                 {mesAnoReferencia}
               </span>
             )}
+            {status === 'nao_lancado' && (
+              <button
+                type="button"
+                onClick={onBuscarNoSistema}
+                className="inline-flex items-center gap-1 text-[10px] font-semibold text-[var(--text-muted)] hover:text-[var(--primary)] px-1.5 py-0.5 rounded-md hover:bg-[var(--primary-soft)] transition-colors"
+                title="Pesquisar este valor em todas as contas e cartões"
+              >
+                <Search size={11} />
+                Verificar no sistema
+              </button>
+            )}
           </div>
 
           {/* Banner de Parcela Prévia Encontrada */}
@@ -723,15 +807,24 @@ function LinhaTransacao({
                   <CheckCircle2 size={14} className="text-blue-400" />
                   Parcela prevista encontrada ({candidato.lancamento.parcela_atual}/{candidato.lancamento.total_parcelas})
                 </span>
-                {candidato.lancamento.grupo_parcela_id && (
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => onAbrirHistoricoParcelamento(candidato.lancamento.grupo_parcela_id!)}
-                    className="text-[11px] underline font-semibold text-blue-300 hover:text-white transition-colors flex items-center gap-1"
+                    onClick={onInvestigar}
+                    className="text-[11px] font-semibold text-blue-300 hover:text-white transition-colors flex items-center gap-1"
                   >
-                    <Layers size={12} /> Ver histórico do parcelamento
+                    <FileSearch size={12} /> Investigar
                   </button>
-                )}
+                  {candidato.lancamento.grupo_parcela_id && (
+                    <button
+                      type="button"
+                      onClick={() => onAbrirHistoricoParcelamento(candidato.lancamento.grupo_parcela_id!)}
+                      className="text-[11px] underline font-semibold text-blue-300 hover:text-white transition-colors flex items-center gap-1"
+                    >
+                      <Layers size={12} /> Ver histórico
+                    </button>
+                  )}
+                </div>
               </div>
               <p className="text-[11px] text-[var(--text-muted)]">
                 Essa parcela já havia sido planejada nas faturas. Ao importar, o sistema confirmará este registro existente sem criar duplicidade.
@@ -741,12 +834,38 @@ function LinhaTransacao({
 
           {/* Candidato normal sem ser parcela correspondente */}
           {candidato && !isParcelaCorrespondente && (
-            <div className="mb-2 rounded-lg bg-[var(--bg-muted)] px-2.5 py-2 text-[11px] text-[var(--text-muted)]">
-              Lançamento encontrado: <strong className="text-[var(--text)]">{candidato.lancamento.descricao}</strong>
-              {candidato.diferencaDias > 0 && ` · ${candidato.diferencaDias} dia${candidato.diferencaDias > 1 ? 's' : ''} de diferença`}
-              {(status === 'possivel' || status === 'duplicidade') && (
-                <button type="button" onClick={onVincular} className="ml-2 text-[var(--primary)] font-semibold">Vincular</button>
-              )}
+            <div className="mb-2 rounded-xl bg-[var(--bg-muted)] border border-[var(--border)] px-3 py-2 text-[11px] text-[var(--text-muted)] flex items-center justify-between gap-2 flex-wrap">
+              <div className="min-w-0">
+                <span>
+                  Lançamento encontrado:{' '}
+                  <strong className="text-[var(--text)]">{candidato.lancamento.descricao}</strong>
+                  {candidato.diferencaDias > 0 && ` · ${candidato.diferencaDias} dia${candidato.diferencaDias > 1 ? 's' : ''} de diferença`}
+                </span>
+                {conciliacao.candidatos.length > 1 && (
+                  <span className="ml-1.5 text-amber-400 font-semibold">
+                    (+{conciliacao.candidatos.length - 1} possível{conciliacao.candidatos.length - 1 > 1 ? 'is' : ''})
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2 flex-shrink-0">
+                <button
+                  type="button"
+                  onClick={onInvestigar}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--primary-soft)] text-[var(--primary)] hover:bg-[var(--primary)] hover:text-white font-semibold transition-colors"
+                >
+                  <FileSearch size={12} />
+                  Investigar
+                </button>
+                {(status === 'possivel' || status === 'duplicidade') && (
+                  <button
+                    type="button"
+                    onClick={onVincular}
+                    className="text-[var(--primary)] hover:underline font-semibold"
+                  >
+                    Vincular
+                  </button>
+                )}
+              </div>
             </div>
           )}
 

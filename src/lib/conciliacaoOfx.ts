@@ -25,6 +25,10 @@ export interface CandidatoConciliacao {
   score: number
   diferencaDias: number
   isParcelaCorrespondente?: boolean
+  matchPorFitid?: boolean
+  similaridadeDescricao?: number
+  matchPorDataVencimento?: boolean
+  criterios?: string[]
 }
 
 export interface ResultadoConciliacao {
@@ -109,24 +113,43 @@ function scoreCandidato(
   if (transacao.tipo !== lancamento.tipo) return null
   if (Math.round(transacao.valor * 100) !== Math.round(lancamento.valor * 100)) return null
 
+  const criterios: string[] = [
+    `Mesmo tipo (${transacao.tipo === 'receita' ? 'Receita' : 'Despesa'})`,
+    'Valor exato idêntico',
+  ]
+
   // 1. Verifica se corresponde a uma parcela futura previamente gerada
   const infoTx = extrairDadosParcelamentoDescricao(transacao.descricao)
+  const simParcela = similaridadeDescricao(infoTx.descricaoBase, lancamento.descricao)
   const isParcelaCorrespondente =
     lancamento.parcelado &&
     infoTx.parcelado &&
     lancamento.parcela_atual === infoTx.parcelaAtual &&
     lancamento.total_parcelas === infoTx.totalParcelas &&
-    similaridadeDescricao(infoTx.descricaoBase, lancamento.descricao) >= 0.35
+    simParcela >= 0.35
 
   if (isParcelaCorrespondente) {
     const diasVenc = lancamento.data_vencimento_parcela
       ? diferencaDias(transacao.data, lancamento.data_vencimento_parcela)
       : diferencaDias(transacao.data, lancamento.data)
+    criterios.push(`Parcela correspondente (${lancamento.parcela_atual}/${lancamento.total_parcelas})`)
+    criterios.push(`Descrição compatível (${Math.round(simParcela * 100)}%)`)
+    if (lancamento.data_vencimento_parcela) {
+      criterios.push(
+        diasVenc === 0
+          ? 'Data da fatura exata'
+          : `Data da fatura com ${diasVenc} dia${diasVenc > 1 ? 's' : ''} de diferença`,
+      )
+    }
     return {
       lancamento,
       score: 100,
       diferencaDias: diasVenc,
       isParcelaCorrespondente: true,
+      matchPorFitid: false,
+      similaridadeDescricao: simParcela,
+      matchPorDataVencimento: Boolean(lancamento.data_vencimento_parcela),
+      criterios,
     }
   }
 
@@ -136,15 +159,38 @@ function scoreCandidato(
   const diasVenc = lancamento.data_vencimento_parcela
     ? diferencaDias(transacao.data, lancamento.data_vencimento_parcela)
     : Infinity
+  const matchPorDataVencimento = diasVenc < diasCompra
   const dias = Math.min(diasCompra, diasVenc)
 
   if (dias > config.toleranciaDias) return null
 
   let score = config.pesoValor
   score += dias === 0 ? config.pesoDataExata : config.pesoDataTolerada
-  if (similaridadeDescricao(transacao.descricao, lancamento.descricao) >= 0.35) score += config.pesoDescricao
+  if (dias === 0) {
+    criterios.push(matchPorDataVencimento ? 'Data de cobrança na fatura idêntica' : 'Data exata idêntica')
+  } else {
+    criterios.push(
+      `${matchPorDataVencimento ? 'Data de cobrança' : 'Data'} próxima (${dias} dia${dias > 1 ? 's' : ''} de diferença, tolerância de ${config.toleranciaDias} dias)`,
+    )
+  }
 
-  return { lancamento, score, diferencaDias: dias }
+  const simDesc = similaridadeDescricao(transacao.descricao, lancamento.descricao)
+  if (simDesc >= 0.35) {
+    score += config.pesoDescricao
+    criterios.push(`Descrição semelhante (${Math.round(simDesc * 100)}%)`)
+  } else {
+    criterios.push('Descrição divergente (não pontuou na descrição)')
+  }
+
+  return {
+    lancamento,
+    score,
+    diferencaDias: dias,
+    matchPorFitid: false,
+    similaridadeDescricao: simDesc,
+    matchPorDataVencimento,
+    criterios,
+  }
 }
 
 export function conciliarTransacaoOfx(
@@ -154,8 +200,48 @@ export function conciliarTransacaoOfx(
 ): ResultadoConciliacao {
   const porFitid = lancamentos.find(lancamento => temFitid(transacao, lancamento))
   if (porFitid) {
-    const candidato = { lancamento: porFitid, score: config.pesoValor + config.pesoDataExata + config.pesoDescricao, diferencaDias: 0 }
-    return { transacao, status: 'ja_lancado', score: 100, candidato, candidatos: [candidato] }
+    const diasCompra = diferencaDias(transacao.data, porFitid.data)
+    const diasVenc = porFitid.data_vencimento_parcela
+      ? diferencaDias(transacao.data, porFitid.data_vencimento_parcela)
+      : Infinity
+    const diasFitid = Math.min(diasCompra, diasVenc)
+    const simFitid = similaridadeDescricao(transacao.descricao, porFitid.descricao)
+    const criteriosFitid = [
+      `Identificador único OFX (FITID: ${transacao.fitid}) já registrado neste lançamento`,
+    ]
+    if (Math.round(transacao.valor * 100) === Math.round(porFitid.valor * 100)) {
+      criteriosFitid.push('Valor exato idêntico')
+    }
+    if (diasFitid === 0) {
+      criteriosFitid.push('Data exata idêntica')
+    } else if (Number.isFinite(diasFitid)) {
+      criteriosFitid.push(`Data com ${diasFitid} dia${diasFitid > 1 ? 's' : ''} de diferença`)
+    }
+
+    const candidatoPrincipal: CandidatoConciliacao = {
+      lancamento: porFitid,
+      score: config.pesoValor + config.pesoDataExata + config.pesoDescricao,
+      diferencaDias: Number.isFinite(diasFitid) ? diasFitid : 0,
+      matchPorFitid: true,
+      similaridadeDescricao: simFitid,
+      matchPorDataVencimento: diasVenc < diasCompra,
+      criterios: criteriosFitid,
+    }
+
+    // Também lista outros possíveis candidatos na mesma conta/cartão para transparência na investigação
+    const outrosCandidatos = lancamentos
+      .filter(l => l.id !== porFitid.id)
+      .map(l => scoreCandidato(transacao, l, config))
+      .filter((c): c is CandidatoConciliacao => c !== null)
+      .sort((a, b) => b.score - a.score)
+
+    return {
+      transacao,
+      status: 'ja_lancado',
+      score: 100,
+      candidato: candidatoPrincipal,
+      candidatos: [candidatoPrincipal, ...outrosCandidatos],
+    }
   }
 
   const candidatos = lancamentos

@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useEffect, useMemo, useState } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { format, parseISO, isToday, isYesterday } from 'date-fns'
 import { ptBR } from 'date-fns/locale'
 import { ChevronLeft, ChevronRight, Pencil, Trash2, CreditCard, CircleCheck, Upload, Mic } from 'lucide-react'
@@ -37,11 +37,13 @@ function agruparPorData(lancamentos: Lancamento[]) {
 
 function LancamentoRow({
   lancamento,
+  destacado,
   onEditar,
   onPagar,
   onVerHistoricoParcela,
 }: {
   lancamento: Lancamento
+  destacado?: boolean
   onEditar: () => void
   onPagar: () => void
   onVerHistoricoParcela?: (grupoId: string) => void
@@ -69,7 +71,12 @@ function LancamentoRow({
 
   return (
     <>
-      <div className="flex items-center gap-3 px-4 py-3 hover:bg-[var(--bg-muted)] transition-colors group">
+      <div
+        id={`lancamento-${lancamento.id}`}
+        className={`flex items-center gap-3 px-4 py-3 hover:bg-[var(--bg-muted)] transition-colors group ${
+          destacado ? 'bg-[var(--primary-soft)] ring-2 ring-inset ring-[var(--primary)]' : ''
+        }`}
+      >
         <TxIcon tipo={lancamento.tipo} cor={lancamento.categoria?.cor} />
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-1.5">
@@ -159,6 +166,7 @@ function LancamentoRow({
 
 export function Lancamentos() {
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
   const { filtroMes, filtroAno, setFiltroMes, setFiltroAno } = useStore()
   const { data: lancamentos = [], isLoading, isError } = useLancamentos(filtroMes, filtroAno)
   const { data: bancos = [] } = useBancos()
@@ -169,6 +177,29 @@ export function Lancamentos() {
   const [lancamentoSelecionado, setLancamentoSelecionado] = useState<Lancamento | null>(null)
   const [lancamentoAPagar, setLancamentoAPagar] = useState<Lancamento | null>(null)
   const [grupoHistoricoId, setGrupoHistoricoId] = useState<string | null>(null)
+  const [destaqueId, setDestaqueId] = useState<string | null>(null)
+
+  useEffect(() => {
+    const mesParam = parseInt(searchParams.get('mes') ?? '', 10)
+    const anoParam = parseInt(searchParams.get('ano') ?? '', 10)
+    const bancoParam = searchParams.get('banco')
+    const destaqueParam = searchParams.get('destaque')
+
+    if (mesParam >= 1 && mesParam <= 12) setFiltroMes(mesParam)
+    if (anoParam >= 1990 && anoParam <= 2100) setFiltroAno(anoParam)
+    if (bancoParam) setFiltroBanco(bancoParam)
+    if (destaqueParam) setDestaqueId(destaqueParam)
+  }, [searchParams, setFiltroMes, setFiltroAno])
+
+  useEffect(() => {
+    if (!destaqueId || isLoading) return
+    const el = document.getElementById(`lancamento-${destaqueId}`)
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      const timer = setTimeout(() => setDestaqueId(null), 5000)
+      return () => clearTimeout(timer)
+    }
+  }, [destaqueId, isLoading, lancamentos])
 
   const lancamentosFiltrados = useMemo(() => lancamentos
     .filter(l => !l.cartao_id) // cartão só aparece no extrato do cartão
@@ -342,6 +373,7 @@ export function Lancamentos() {
               <div className="bg-[var(--bg-elevated)] border border-[var(--border)] rounded-2xl overflow-hidden divide-y divide-[var(--border)]" style={{ boxShadow: 'var(--shadow-card)' }}>
                 {grupo.itens.map(l => (
                   <LancamentoRow key={l.id} lancamento={l}
+                    destacado={destaqueId === l.id}
                     onEditar={() => { setLancamentoSelecionado(l); setModalAberto(true) }}
                     onPagar={() => setLancamentoAPagar(l)}
                     onVerHistoricoParcela={gid => setGrupoHistoricoId(gid)} />

@@ -135,6 +135,7 @@ export interface Meta {
 export interface Perfil {
   user_id: string
   nome?: string
+  email?: string
   cpf?: string
   avatar_url?: string
   tema: 'dark' | 'light'

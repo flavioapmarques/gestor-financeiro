@@ -35,8 +35,9 @@ export async function ensureCategoriasPadrao(userId: string): Promise<void> {
   if (error) console.warn('Falha ao criar categorias padrão:', error.message)
 }
 
-/** Cria o perfil do usuário se não existir (fallback ao trigger do banco para usuários já existentes). */
+/** Cria o perfil do usuário se não existir e mantém o e-mail sincronizado (sem bloquear login). */
 export async function ensurePerfilExistente(userId: string, email?: string): Promise<void> {
+  const emailNormalizado = email?.trim().toLowerCase()
   const { data, error } = await supabase
     .from('perfis')
     .select('user_id')
@@ -49,12 +50,28 @@ export async function ensurePerfilExistente(userId: string, email?: string): Pro
   }
 
   if (!data) {
-    const nome = email ? email.split('@')[0] : 'Usuário'
-    const { error: insertError } = await supabase
-      .from('perfis')
-      .insert({ user_id: userId, nome })
+    const nome = emailNormalizado ? emailNormalizado.split('@')[0] : 'Usuário'
+    const payload: Record<string, string> = emailNormalizado
+      ? { user_id: userId, nome, email: emailNormalizado }
+      : { user_id: userId, nome }
+    const { error: insertError } = await supabase.from('perfis').insert(payload)
     if (insertError) {
-      console.warn('Falha ao criar perfil automático:', insertError.message)
+      // Fallback caso a coluna email ainda não tenha sido adicionada via migração SQL
+      if (insertError.message?.includes('email') || insertError.code === 'PGRST204') {
+        const { error: fallbackErr } = await supabase.from('perfis').insert({ user_id: userId, nome })
+        if (fallbackErr) console.warn('Falha ao criar perfil automático:', fallbackErr.message)
+      } else {
+        console.warn('Falha ao criar perfil automático:', insertError.message)
+      }
+    }
+  } else if (emailNormalizado) {
+    // Mantém perfis.email sincronizado caso a coluna já exista (silencioso se ainda não migrado)
+    const { error: updateErr } = await supabase
+      .from('perfis')
+      .update({ email: emailNormalizado, updated_at: new Date().toISOString() })
+      .eq('user_id', userId)
+    if (updateErr && !updateErr.message?.includes('email') && updateErr.code !== 'PGRST204') {
+      console.warn('Falha ao sincronizar e-mail no perfil:', updateErr.message)
     }
   }
 }

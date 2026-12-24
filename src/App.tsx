@@ -1,5 +1,5 @@
 import { useEffect, lazy, Suspense } from 'react'
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
+import { BrowserRouter, Routes, Route, Navigate, useNavigate } from 'react-router-dom'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { supabase } from './lib/supabase'
 import { ensureCategoriasPadrao, ensurePerfilExistente } from './lib/seedCategorias'
@@ -13,6 +13,8 @@ import { SplashPage } from './pages/SplashPage'
 import { OnboardingPage } from './pages/OnboardingPage'
 import { LoginPage } from './pages/auth/LoginPage'
 import { CadastroPage } from './pages/auth/CadastroPage'
+import { RecuperarSenhaPage } from './pages/auth/RecuperarSenhaPage'
+import { RedefinirSenhaPage } from './pages/auth/RedefinirSenhaPage'
 import { HomePage } from './pages/HomePage'
 import { Lancamentos } from './pages/Lancamentos'
 
@@ -58,6 +60,7 @@ function AuthGuard({ children }: { children: React.ReactNode }) {
 }
 
 function AppRoutes() {
+  const navigate = useNavigate()
   const { userId, setUserId, setBancos, setCategorias, setCartoes, setLancamentos, setMetas, darkMode } = useStore()
 
   useEffect(() => {
@@ -88,12 +91,17 @@ function AppRoutes() {
       onSession(session?.user?.id ?? null, session?.user?.email)
     })
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        setUserId(session?.user?.id ?? null)
+        navigate('/auth/redefinir-senha', { replace: true })
+        return
+      }
       onSession(session?.user?.id ?? null, session?.user?.email)
     })
 
     return () => subscription.unsubscribe()
-  }, [setUserId, setBancos, setCategorias, setCartoes, setLancamentos, setMetas])
+  }, [navigate, setUserId, setBancos, setCategorias, setCartoes, setLancamentos, setMetas])
 
   return (
     <Routes>
@@ -101,6 +109,8 @@ function AppRoutes() {
       <Route path="/onboarding" element={<OnboardingPage />} />
       <Route path="/auth" element={userId ? <Navigate to="/" replace /> : <LoginPage />} />
       <Route path="/auth/cadastro" element={userId ? <Navigate to="/" replace /> : <CadastroPage />} />
+      <Route path="/auth/recuperar" element={userId ? <Navigate to="/" replace /> : <RecuperarSenhaPage />} />
+      <Route path="/auth/redefinir-senha" element={<RedefinirSenhaPage />} />
 
       <Route element={<AuthGuard><AppShell /></AuthGuard>}>
         <Route index element={<HomePage />} />
